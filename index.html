@@ -372,6 +372,24 @@
     cursor: pointer;
   }
   .save-btn:active{ background: var(--key-save-active); }
+  .main-footer{ display: flex; gap: 10px; }
+  .main-footer .save-btn{ flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .speak-btn{ display: flex; align-items: center; justify-content: center; gap: 7px; }
+  .speak-btn svg{ flex: none; }
+  .speak-btn.ouvindo, .keypad-sheet-mic.ouvindo{ background: #c0392b; color: #fff; }
+  .keypad-sheet-actions{ display: flex; align-items: center; gap: 8px; }
+  .keypad-sheet-mic{
+    display: flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px; border-radius: 50%;
+    border: 1.5px solid var(--key-save); background: none; color: var(--key-save); cursor: pointer;
+  }
+  .voz-aviso{
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+    max-width: min(92vw, 420px); padding: 10px 14px; border-radius: 12px;
+    background: rgba(30,30,30,0.94); color: #fff; font-size: 13px; line-height: 1.4;
+    z-index: 60; display: none; text-align: center;
+  }
+  .voz-aviso.open{ display: block; }
   .save-btn:disabled{
     background: var(--surface-2);
     color: var(--ink-soft);
@@ -951,6 +969,7 @@
   </div>
 
   <div class="footer-bar main-footer">
+    <button class="save-btn secondary speak-btn" id="speakBtn" type="button"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg><span>Falar Despesa</span></button>
     <button class="save-btn" id="saveBtn" disabled>Salvar despesa</button>
   </div>
 </div>
@@ -1164,7 +1183,10 @@
 <div class="keypad-sheet" id="keypadSheet">
   <div class="keypad-sheet-header">
     <span class="keypad-sheet-value" id="sheetValue">€ 0,00</span>
-    <button class="keypad-sheet-done" id="keypadDone">Concluído</button>
+    <div class="keypad-sheet-actions">
+      <button class="keypad-sheet-mic" id="keypadMic" type="button" aria-label="Falar despesa"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg></button>
+      <button class="keypad-sheet-done" id="keypadDone">Concluído</button>
+    </div>
   </div>
   <div class="keypad" id="keypad">
     <button class="key" data-k="1">1</button>
@@ -1419,6 +1441,7 @@
 
   function openKeypad(ctx){
     keypadContext = ctx;
+    document.getElementById('keypadMic').style.display = ctx === 'novo' ? '' : 'none';
     updateSheetDisplay();
     keypadSheet.classList.add('open');
     keypadBackdrop.classList.add('open');
@@ -3178,12 +3201,245 @@
     });
   });
 
+  // <VOZ-PARSER>
+  // ---- Despesa por voz: interpreta "Nova despesa de CATEGORIA, no valor de VALOR para DESCRIÇÃO" ----
+  // Minúsculas e sem acento, mantendo o MESMO tamanho do texto (para reaproveitar posições no original).
+  function semAcentoMesmoTamanho(texto){
+    return String(texto || '').split('').map(function(ch){
+      var b = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      return (b.length ? b.charAt(0) : ' ').toLowerCase();
+    }).join('');
+  }
+  // Pontuação vira espaço (tamanho preservado), exceto separador entre dígitos (110,50).
+  function limparPontuacaoFalada(texto){
+    return texto.replace(/[,.;:!?]/g, function(c, i, s){
+      var ant = s.charAt(i - 1), prox = s.charAt(i + 1);
+      return (/\d/.test(ant) && /\d/.test(prox)) ? c : ' ';
+    });
+  }
+
+  var NUM_UNIDADES = { zero: 0, um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9,
+    dez: 10, onze: 11, doze: 12, treze: 13, catorze: 14, quatorze: 14, quinze: 15, dezasseis: 16, dezesseis: 16,
+    dezassete: 17, dezessete: 17, dezoito: 18, dezanove: 19, dezenove: 19 };
+  var NUM_DEZENAS = { vinte: 20, trinta: 30, quarenta: 40, cinquenta: 50, cincoenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90 };
+  var NUM_CENTENAS = { cem: 100, cento: 100, duzentos: 200, duzentas: 200, trezentos: 300, trezentas: 300, quatrocentos: 400, quatrocentas: 400,
+    quinhentos: 500, quinhentas: 500, seiscentos: 600, seiscentas: 600, setecentos: 700, setecentas: 700, oitocentos: 800, oitocentas: 800,
+    novecentos: 900, novecentas: 900 };
+
+  // "cento e dez" -> 110 ; "mil e duzentos" -> 1200 ; texto já normalizado. Retorna null se não entender.
+  function numeroPorExtenso(texto){
+    var tokens = texto.split(/\s+/).filter(function(t){ return t && t !== 'e'; });
+    if (!tokens.length) return null;
+    var total = 0, atual = 0;
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i];
+      if (t in NUM_UNIDADES) atual += NUM_UNIDADES[t];
+      else if (t in NUM_DEZENAS) atual += NUM_DEZENAS[t];
+      else if (t in NUM_CENTENAS) atual += NUM_CENTENAS[t];
+      else if (t === 'mil') { total += (atual || 1) * 1000; atual = 0; }
+      else return null;
+    }
+    return total + atual;
+  }
+
+  // Número em dígitos ("110", "110,50", "1.250", "1.250,90") -> valor em euros (float) ou null.
+  function numeroEmDigitos(tok){
+    var m = tok.match(/^\d[\d.,]*$/);
+    if (!m) return null;
+    var temPonto = tok.indexOf('.') !== -1, temVirgula = tok.indexOf(',') !== -1;
+    var s = tok;
+    if (temPonto && temVirgula) {
+      var decimal = tok.lastIndexOf(',') > tok.lastIndexOf('.') ? ',' : '.';
+      var milhar = decimal === ',' ? '.' : ',';
+      s = tok.split(milhar).join('').replace(decimal, '.');
+    } else if (temPonto || temVirgula) {
+      var sep = temPonto ? '.' : ',';
+      var partes = tok.split(sep);
+      var ultimo = partes[partes.length - 1];
+      if (partes.length > 2 || ultimo.length === 3) s = partes.join('');          // separador de milhar
+      else s = partes[0] + '.' + ultimo;                                          // separador decimal
+    }
+    var v = parseFloat(s);
+    return isNaN(v) ? null : v;
+  }
+
+  // "cento e dez euros e cinquenta cêntimos" / "110 euros e 50 centavos" / "110,50" -> centavos (inteiro) ou null.
+  function valorFalado(seg){
+    var s = limparPontuacaoFalada(semAcentoMesmoTamanho(seg)).replace(/[€$]|r\$/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!s) return null;
+    var moeda = s.match(/\b(euros?|reais|real)\b/);
+    var parteInteira = moeda ? s.slice(0, moeda.index).trim() : s;
+    var parteCents = moeda ? s.slice(moeda.index + moeda[0].length).trim() : '';
+    var euros = null;
+    var dig = parteInteira.match(/\d[\d.,]*/);
+    if (dig) euros = numeroEmDigitos(dig[0].replace(/[.,]+$/, ''));
+    else euros = numeroPorExtenso(parteInteira);
+    if (euros === null || euros === undefined) return null;
+    var centavos = Math.round(euros * 100);
+    if (parteCents && Math.round(euros) === euros) {
+      var textoCents = parteCents.replace(/^e\s+/, '').replace(/\b(centimos?|centavos?|cents?)\b.*$/, '').trim();
+      if (textoCents) {
+        var c = /^\d{1,2}$/.test(textoCents) ? parseInt(textoCents, 10) : (/^(meio|meia)$/.test(textoCents) ? 50 : numeroPorExtenso(textoCents));
+        if (c !== null && c >= 0 && c < 100) centavos += c;
+      }
+    }
+    return centavos > 0 ? centavos : null;
+  }
+
+  function distanciaEdicao(a, b){
+    var d = [], i, j;
+    for (i = 0; i <= a.length; i++) { d[i] = [i]; }
+    for (j = 1; j <= b.length; j++) { d[0][j] = j; }
+    for (i = 1; i <= a.length; i++) for (j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a.charAt(i-1) === b.charAt(j-1) ? 0 : 1));
+    }
+    return d[a.length][b.length];
+  }
+
+  // Formas escritas de cada categoria (rótulo, singular/plural e nomes compostos). Sem sinônimos inventados.
+  var NOMES_CATEGORIA = {
+    saude: ['saude'], torneios: ['torneios', 'torneio'], viagens: ['viagens', 'viagem'], restaurante: ['restaurante', 'restaurantes'],
+    telefonia: ['tel tv internet', 'tel/tv/internet', 'telefonia'], via_verde: ['via verde', 'viaverde'],
+    outros: ['outros', 'outro'], thiago: ['thiago', 'tiago']
+  };
+  function categoriaFalada(seg){
+    var s = limparPontuacaoFalada(semAcentoMesmoTamanho(seg)).replace(/\s+/g, ' ').trim();
+    s = s.replace(/^(de|do|da|em|com)\s+/, '');
+    if (!s) return null;
+    var melhor = null;
+    CATEGORIAS.forEach(function(c){
+      var nomes = [semAcentoMesmoTamanho(c.label)].concat(NOMES_CATEGORIA[c.key] || []);
+      nomes.forEach(function(nome){
+        if (s === nome) { melhor = { key: c.key, nota: 0 }; return; }
+        if (melhor && melhor.nota === 0) return;
+        var nota = null;
+        if (s.indexOf(nome) !== -1 || (s.length >= 4 && nome.indexOf(s) !== -1)) nota = 1;
+        else if (nome.length >= 5 && distanciaEdicao(s, nome) <= 1) nota = 2;
+        if (nota !== null && (!melhor || nota < melhor.nota)) melhor = { key: c.key, nota: nota };
+      });
+    });
+    return melhor ? melhor.key : null;
+  }
+
+  // Retorna { catKey, cents, desc } — cada campo é null quando não foi entendido.
+  function interpretarDespesaFalada(texto){
+    var original = String(texto || '').trim();
+    var norm = limparPontuacaoFalada(semAcentoMesmoTamanho(original));
+    var res = { catKey: null, cents: null, desc: null };
+
+    var iValor = norm.search(/\bvalor\b/);
+    var iPara = norm.indexOf(' para ', iValor >= 0 ? iValor : 0);
+    if (iPara < 0 && iValor < 0) iPara = norm.indexOf(' para ');
+
+    // Descrição: tudo depois do "para", com o texto original (sem mexer em maiúsculas/acentos).
+    if (iPara >= 0) {
+      var desc = original.slice(iPara + 6).trim();
+      if (desc) res.desc = desc.charAt(0).toUpperCase() + desc.slice(1);
+    }
+    // Categoria: entre "despesa de" e "no valor".
+    var mCat = norm.match(/despesa\s+(.+?)\s+(?:no\s+)?valor\b/);
+    if (mCat) res.catKey = categoriaFalada(mCat[1]);
+    // Valor: entre "valor de" e "para" (ou até o fim, se não houver "para").
+    if (iValor >= 0) {
+      var ini = iValor + 'valor'.length;
+      var fim = iPara >= 0 ? iPara : norm.length;
+      var seg = original.slice(ini, fim).replace(/^\s*(de|e)\s+/i, '');
+      res.cents = valorFalado(seg);
+    }
+    return res;
+  }
+  // </VOZ-PARSER>
+
+  // ---- Controle do botão "Falar Despesa" ----
+  var vozAviso = document.createElement('div');
+  vozAviso.className = 'voz-aviso';
+  document.body.appendChild(vozAviso);
+  var vozAvisoTimer = null;
+  function mostrarAvisoVoz(msg, ms){
+    vozAviso.textContent = msg;
+    vozAviso.classList.add('open');
+    clearTimeout(vozAvisoTimer);
+    if (ms) vozAvisoTimer = setTimeout(function(){ vozAviso.classList.remove('open'); }, ms);
+  }
+  function esconderAvisoVoz(){ clearTimeout(vozAvisoTimer); vozAviso.classList.remove('open'); }
+
+  var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var vozEscutando = false;
+  var speakBtn = document.getElementById('speakBtn');
+  var keypadMic = document.getElementById('keypadMic');
+
+  function marcarEscutando(on){
+    vozEscutando = on;
+    speakBtn.classList.toggle('ouvindo', on);
+    keypadMic.classList.toggle('ouvindo', on);
+    speakBtn.querySelector('span').textContent = on ? 'Ouvindo…' : 'Falar Despesa';
+  }
+
+  function aplicarDespesaFalada(r, ouvido){
+    if (keypadSheet.classList.contains('open')) closeKeypad();
+    var faltou = [];
+    if (r.catKey) {
+      var btn = catGrid.querySelector('.cat-btn[data-cat="' + r.catKey + '"]');
+      if (btn) btn.click();
+    } else {
+      // sem categoria entendida: tira a seleção anterior para não salvar na categoria errada
+      catGrid.querySelectorAll('.cat-btn').forEach(function(x){ x.classList.remove('active'); });
+      renderDescSuggestions(null);
+      faltou.push('categoria');
+    }
+    if (r.cents) { cents = r.cents; renderAmount(); updateSheetDisplay(); } else faltou.push('valor');
+    if (r.desc) {
+      descInput.value = r.desc;
+      descInput.dispatchEvent(new Event('input'));
+    } else faltou.push('descrição');
+    validarFormPrincipal();
+    if (faltou.length) mostrarAvisoVoz('Não entendi: ' + faltou.join(', ') + '. Ouvi: “' + ouvido + '”', 7000);
+    else mostrarAvisoVoz('Preenchido. Confira a descrição.', 3500);
+    // cursor no campo de descrição (a parte com mais chance de reconhecimento errado)
+    descInput.focus();
+    try { descInput.setSelectionRange(descInput.value.length, descInput.value.length); } catch (e) {}
+  }
+
+  function falarDespesa(){
+    if (!SpeechRec) { mostrarAvisoVoz('Reconhecimento de voz indisponível neste navegador.', 5000); return; }
+    if (vozEscutando) return;
+    var rec = new SpeechRec();
+    rec.lang = 'pt-BR';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    var recebeu = false;
+    rec.onstart = function(){ marcarEscutando(true); mostrarAvisoVoz('Ouvindo… diga: Nova despesa de categoria, no valor de … euros, para …'); };
+    rec.onresult = function(e){
+      recebeu = true;
+      var ouvido = e.results[0][0].transcript;
+      aplicarDespesaFalada(interpretarDespesaFalada(ouvido), ouvido);
+    };
+    rec.onerror = function(e){
+      recebeu = true;
+      var msgs = {
+        'not-allowed': 'Permita o uso do microfone para este site no Chrome.',
+        'service-not-allowed': 'Permita o uso do microfone para este site no Chrome.',
+        'no-speech': 'Não ouvi nada. Toque e fale de novo.',
+        'audio-capture': 'Microfone indisponível.',
+        'network': 'Sem internet para o reconhecimento de voz.'
+      };
+      mostrarAvisoVoz(msgs[e.error] || 'Não foi possível ouvir (' + e.error + ').', 5000);
+    };
+    rec.onend = function(){
+      marcarEscutando(false);
+      if (!recebeu) esconderAvisoVoz();
+    };
+    try { rec.start(); } catch (err) { marcarEscutando(false); mostrarAvisoVoz('Não foi possível iniciar o microfone.', 4000); }
+  }
+  speakBtn.addEventListener('click', falarDespesa);
+  keypadMic.addEventListener('click', falarDespesa);
+
   // Ao abrir o app: campo de valor em edição, com o teclado numérico já aberto.
   openKeypad('novo');
 </script>
 <script>
   // Sincronizar com CACHE_VERSION em service-worker-despesas.js a cada nova versão.
-  var APP_VERSION = "1.21.0";
+  var APP_VERSION = "1.22.0";
   document.title = 'Despesas de Casa · v' + APP_VERSION;
   document.getElementById('versionTag').textContent = 'v' + APP_VERSION;
 

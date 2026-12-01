@@ -5,7 +5,6 @@
 index.html              → o app (PWA completo)
 manifest.json           → metadados do PWA (nome, ícones, cor)
 service-worker-despesas.js → cache offline (network-first), nome exclusivo do Despesas
-service-worker.js       → PROVISÓRIO de migração (apagar após os aparelhos atualizarem)
 icons/                  → ícones do app (192, 512, maskable)
 firebase/
   firestore.rules       → regras de segurança do banco
@@ -35,7 +34,6 @@ Copie estes itens pra raiz do seu repositório (do jeito que já faz com o PSC P
 index.html
 manifest.json
 service-worker-despesas.js
-service-worker.js   (provisório de migração — apagar depois que os aparelhos atualizarem)
 icons/
 ```
 Commit, push, e confirme que o GitHub Pages está servindo a branch/pasta certa.

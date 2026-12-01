@@ -1,7 +1,7 @@
 // Service worker exclusivo do app Despesas de Casa.
 // Sincronizar CACHE_VERSION com APP_VERSION em index.html a cada nova versão.
 // A limpeza de cache só apaga caches 'despesas-casa-*' (nunca os de outros apps).
-var CACHE_VERSION = 'v1.21.0';
+var CACHE_VERSION = 'v1.22.0';
 var CACHE_NAME = 'despesas-casa-' + CACHE_VERSION;
 
 var APP_SHELL = [
